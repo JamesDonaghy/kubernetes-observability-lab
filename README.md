@@ -127,6 +127,25 @@ The rules are defined in `kubernetes/prometheus-rules.yaml` and are automaticall
 
 You can view their current state in the Prometheus UI under **Alerts**.
 
+## Grafana Dashboard (V1.3)
+
+A custom dashboard called **Healthcheck API** is available in Grafana.
+
+It contains four panels:
+- Request Rate
+- Error Rate %
+- Request Latency (p95)
+- Total Requests
+
+The dashboard JSON is stored in the repository at: grafana/dashboard-healthcheck.json
+
+### How to import it again (if needed)
+
+1. Open Grafana → Dashboards → New → Import
+2. Upload the `grafana/dashboard-healthcheck.json` file
+3. Select the Prometheus data source
+4. Click Import
+
 ## Cleanup
 
 ```powershell
