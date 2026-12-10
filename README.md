@@ -13,16 +13,18 @@ Windows host
     │
     ├── Docker Desktop
     │       └── kind cluster ("observability-lab")
+    │               ├── Ingress (ingress-nginx)
     │               ├── Namespace: healthcheck
     │               │       ├── Deployment (healthcheck-api)
-    │               │       └── Service (ClusterIP)
+    │               │       ├── Service (ClusterIP)
+    │               │       └── Ingress
     │               │
     │               └── Namespace: monitoring
     │                       ├── Prometheus
     │                       ├── Grafana
     │                       └── kube-state-metrics / node-exporter
     │
-    └── kubectl / port-forward → localhost
+    └── http://localhost → Ingress → application
 ```
 
 ## Technologies
@@ -32,6 +34,7 @@ Windows host
 - kubectl
 - Prometheus + Grafana (kube-prometheus-stack)
 - prometheus-client (Python)
+- ingress-nginx
 - GitHub Actions + kubeconform
 - PowerShell on Windows
 
@@ -46,23 +49,34 @@ Windows host
 ## Quick Start
 
 ```powershell
-# 1. Create the kind cluster (only needed once)
-kind create cluster --name observability-lab
+# 1. Create the kind cluster (with Ingress port mappings)
+kind create cluster --name observability-lab --config kind-config.yaml
 
 # 2. Load the local health-check image
 kind load docker-image healthcheck-api:latest --name observability-lab
 
-# 3. Deploy the application
+# 3. Deploy the application + Ingress
 kubectl apply -f kubernetes/
 
-# 4. Access the application
-kubectl port-forward -n healthcheck svc/healthcheck-api 8080:80
-# → http://localhost:8080/health
+# 4. Access the application (no port-forward needed)
+curl http://localhost/health
+# → {"status":"healthy"}
 
-# 5. Access Grafana
+# 5. Access Grafana (still uses port-forward)
 kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
 # → http://localhost:3000  (admin / admin)
 ```
+
+## Accessing the Application (Ingress)
+
+The health-check API is exposed via Ingress on the local kind cluster.
+
+```powershell
+curl http://localhost/health
+curl http://localhost/metrics
+```
+
+No port-forward is required for the application itself.
 
 ## What This Lab Demonstrates
 
@@ -71,6 +85,7 @@ kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
 - Prometheus metrics and Grafana dashboards
 - Common failure modes (ImagePullBackOff, probe failures, CrashLoopBackOff)
 - Automated YAML validation on every push/PR
+- Ingress with ingress-nginx on kind
 
 ## Application Metrics (V1.1)
 
@@ -90,8 +105,7 @@ They complement the **Kubernetes-level** metrics (CPU, memory, pod restarts, etc
 
 **Directly from the application**
 ```powershell
-kubectl port-forward -n healthcheck svc/healthcheck-api 8080:80
-curl http://localhost:8080/metrics
+curl http://localhost/metrics
 ```
 
 **In Prometheus**
@@ -155,13 +169,14 @@ kind delete cluster --name observability-lab
 ## Limitations (honest)
 
 - This is a single-node local cluster. It is excellent for learning but is **not** equivalent to operating a production multi-node cloud cluster.
-- No persistent storage, Ingress, or external load balancer is configured.
+- No persistent storage or external load balancer is configured.
 - Monitoring retention is deliberately short to keep resource usage low.
+- Grafana still requires port-forward (only the application is exposed via Ingress).
 
 ## Possible Next Steps
 
-- Add a simple Ingress controller
-- Add a basic alert rule in Prometheus
+- Expose Grafana via Ingress as well
+- Add TLS/HTTPS to the Ingress
 - Promote the same manifests to a free-tier cloud cluster (e.g. Oracle Cloud, Civo, or Azure free tier)
 
 ## CI
