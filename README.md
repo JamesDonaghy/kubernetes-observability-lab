@@ -14,9 +14,12 @@ Windows host
     ├── Docker Desktop
     │       └── kind cluster ("observability-lab")
     │               ├── Ingress (ingress-nginx)
+    │               │       ├── /health + /metrics  → healthcheck-api
+    │               │       └── /grafana            → Grafana
+    │               │
     │               ├── Namespace: healthcheck
     │               │       ├── Deployment (healthcheck-api)
-    │               │       ├── Service (ClusterIP)
+    │               │       ├── Service
     │               │       └── Ingress
     │               │
     │               └── Namespace: monitoring
@@ -24,7 +27,7 @@ Windows host
     │                       ├── Grafana
     │                       └── kube-state-metrics / node-exporter
     │
-    └── http://localhost → Ingress → application
+    └── http://localhost → Ingress
 ```
 
 ## Technologies
@@ -58,25 +61,42 @@ kind load docker-image healthcheck-api:latest --name observability-lab
 # 3. Deploy the application + Ingress
 kubectl apply -f kubernetes/
 
-# 4. Access the application (no port-forward needed)
+# 4. Install the monitoring stack
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack `
+  --namespace monitoring --create-namespace `
+  -f monitoring/values.yaml `
+  --wait --timeout 5m
+
+# 5. Access the services
 curl http://localhost/health
 # → {"status":"healthy"}
 
-# 5. Access Grafana (still uses port-forward)
-kubectl port-forward -n monitoring svc/monitoring-grafana 3000:80
-# → http://localhost:3000  (admin / admin)
+# Grafana
+# → http://localhost/grafana/
 ```
 
-## Accessing the Application (Ingress)
+## Accessing the Services
 
-The health-check API is exposed via Ingress on the local kind cluster.
+| Service              | URL                          | Notes                                      |
+|----------------------|------------------------------|--------------------------------------------|
+| Health check         | http://localhost/health      | Ingress                                    |
+| Metrics              | http://localhost/metrics     | Ingress                                    |
+| Grafana              | http://localhost/grafana/    | Ingress (username: `admin`)                |
+| Prometheus UI        | http://localhost:9090        | Still uses port-forward                    |
+
+### Grafana password
+
+The Grafana admin password is stored in a Kubernetes secret. Retrieve it with:
 
 ```powershell
-curl http://localhost/health
-curl http://localhost/metrics
+kubectl get secret monitoring-grafana -n monitoring -o jsonpath="{.data.admin-password}" | ForEach-Object { [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($_)) }
 ```
 
-No port-forward is required for the application itself.
+### Prometheus UI (optional)
+
+```powershell
+kubectl port-forward -n monitoring svc/monitoring-kube-prometheus-prometheus 9090:9090
+```
 
 ## What This Lab Demonstrates
 
@@ -86,79 +106,66 @@ No port-forward is required for the application itself.
 - Common failure modes (ImagePullBackOff, probe failures, CrashLoopBackOff)
 - Automated YAML validation on every push/PR
 - Ingress with ingress-nginx on kind
+- Application metrics instrumentation
+- Basic Prometheus alerting
+- Custom Grafana dashboard
+- Exposing Grafana via Ingress with correct subpath configuration
 
 ## Application Metrics (V1.1)
 
-The Flask health-check API is now instrumented with Prometheus client metrics.
-
-### Metrics exposed
+The Flask health-check API is instrumented with Prometheus client metrics.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `http_requests_total` | Counter | method, endpoint, status | Total number of HTTP requests |
 | `http_request_duration_seconds` | Histogram | method, endpoint | Request latency in seconds |
 
-These are **application-level** metrics (how the application itself is behaving).  
-They complement the **Kubernetes-level** metrics (CPU, memory, pod restarts, etc.) that we already have from kube-state-metrics and node-exporter.
+These are **application-level** metrics. They complement the Kubernetes-level metrics (CPU, memory, pod restarts, etc.) provided by kube-state-metrics and node-exporter.
 
 ### Viewing the metrics
 
-**Directly from the application**
 ```powershell
 curl http://localhost/metrics
 ```
 
-**In Prometheus**
-```powershell
-kubectl port-forward -n monitoring svc/monitoring-kube-prometheus-prometheus 9090:9090
-```
-Then open http://localhost:9090 and run:
+In Prometheus:
 ```
 http_requests_total
-```
-or
-```
 rate(http_requests_total[1m])
 ```
 
-### How Prometheus scrapes the application
-Prometheus is configured (via `additionalScrapeConfigs` in the Helm values) to scrape the Service:
-```
-healthcheck-api.healthcheck.svc.cluster.local:80/metrics
-```
-every 15 seconds.
-
 ## Alerting (V1.2)
 
-Two Prometheus alerts are defined for the health-check application:
+Two Prometheus alerts are defined:
 
 | Alert | Condition | Severity |
 |-------|-----------|----------|
 | `HealthcheckAppDown` | Scrape target is missing or down for > 2 minutes | critical |
 | `HealthcheckHighErrorRate` | > 5% of requests return 5xx for > 5 minutes | warning |
 
-The rules are defined in `kubernetes/prometheus-rules.yaml` and are automatically loaded by the Prometheus Operator.
-
-You can view their current state in the Prometheus UI under **Alerts**.
+Rules are defined in `kubernetes/prometheus-rules.yaml`.
 
 ## Grafana Dashboard (V1.3)
 
 A custom dashboard called **Healthcheck API** is available in Grafana.
 
-It contains four panels:
+Panels:
 - Request Rate
 - Error Rate %
 - Request Latency (p95)
 - Total Requests
 
-The dashboard JSON is stored in the repository at: grafana/dashboard-healthcheck.json
+Dashboard JSON is stored at: `grafana/dashboard-healthcheck.json`
 
-### How to import it again (if needed)
+## Ingress
 
-1. Open Grafana → Dashboards → New → Import
-2. Upload the `grafana/dashboard-healthcheck.json` file
-3. Select the Prometheus data source
-4. Click Import
+**V1.4** – Health-check API exposed via Ingress  
+- Available at `http://localhost/health` and `http://localhost/metrics`
+
+**V1.5** – Grafana exposed via Ingress  
+- Available at `http://localhost/grafana/`
+- Dedicated Ingress resource (`kubernetes/grafana-ingress.yaml`)
+- Configured `GF_SERVER_ROOT_URL` and `GF_SERVER_SERVE_FROM_SUB_PATH` to prevent redirect loops when serving Grafana under a subpath
 
 ## Cleanup
 
@@ -171,13 +178,14 @@ kind delete cluster --name observability-lab
 - This is a single-node local cluster. It is excellent for learning but is **not** equivalent to operating a production multi-node cloud cluster.
 - No persistent storage or external load balancer is configured.
 - Monitoring retention is deliberately short to keep resource usage low.
-- Grafana still requires port-forward (only the application is exposed via Ingress).
+- Prometheus UI still requires port-forward.
 
 ## Possible Next Steps
 
-- Expose Grafana via Ingress as well
 - Add TLS/HTTPS to the Ingress
-- Promote the same manifests to a free-tier cloud cluster (e.g. Oracle Cloud, Civo, or Azure free tier)
+- Add Horizontal Pod Autoscaler (HPA)
+- Add NetworkPolicies
+- Promote the same manifests to a free-tier cloud cluster
 
 ## CI
 
